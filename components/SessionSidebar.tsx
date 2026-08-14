@@ -1125,6 +1125,20 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
               {showProjectFilter && (
                 <div style={{ padding: "6px 8px", borderBottom: "1px solid var(--border)" }}>
                   <input
+                    type="search"
+                    name="pi-project-filter"
+                    role="searchbox"
+                    aria-label={t("sidebar.filterProjects")}
+                    autoComplete="off"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    enterKeyHint="search"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-bwignore="true"
+                    data-protonpass-ignore="true"
+                    data-form-type="other"
                     value={projectFilter}
                     onChange={(e) => setProjectFilter(e.target.value)}
                     onKeyDown={(e) => {
