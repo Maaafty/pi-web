@@ -222,10 +222,18 @@ test("streaming submissions cannot be stranded in an idle direct queue", () => {
   );
 
   assert.match(queueSource, /type: "prompt"/);
+  assert.match(queueSource, /message: queuedMessage/);
+  assert.match(queueSource, /message\.length === 0 && piImages\?\.length \? IMAGE_ONLY_QUEUE_SENTINEL : message/);
   assert.match(queueSource, /streamingBehavior: behavior/);
   assert.match(queueSource, /if \(isPromptRejectedError\(e\)\) restore\(\)/);
   assert.doesNotMatch(queueSource, /type: "steer"/);
   assert.doesNotMatch(queueSource, /type: "follow_up"/);
+});
+
+test("filters stale empty queue mirrors and normalizes queue events", () => {
+  assert.match(source, /const IMAGE_ONLY_QUEUE_SENTINEL = "\\u2063"/);
+  assert.match(source, /\.filter\(\(text\) => text\.length > 0\)/);
+  assert.match(source, /case "queue_update":[\s\S]*?setQueuedMessages\(normalizeQueuedMessages\(/);
 });
 
 test("post-accept prompt errors do not duplicate the user submission", () => {

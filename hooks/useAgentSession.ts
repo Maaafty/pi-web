@@ -78,8 +78,14 @@ export interface QueuedMessages {
   followUp: string[];
 }
 
+// AgentSession removes delivered queue entries by matching their text. A
+// truly empty image-only steer cannot be matched and remains in its mirror
+// queue forever, so future submissions carry an invisible non-empty identity.
+const IMAGE_ONLY_QUEUE_SENTINEL = "\u2063";
+
 function normalizeQueuedMessages(q?: { steering?: string[]; followUp?: string[] } | null): QueuedMessages {
-  return { steering: q?.steering ?? [], followUp: q?.followUp ?? [] };
+  const visible = (items?: string[]) => (items ?? []).filter((text) => text.length > 0);
+  return { steering: visible(q?.steering), followUp: visible(q?.followUp) };
 }
 
 function liveToolResult(
@@ -1256,10 +1262,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         break;
       }
       case "queue_update":
-        setQueuedMessages({
-          steering: [...((event.steering as string[] | undefined) ?? [])],
-          followUp: [...((event.followUp as string[] | undefined) ?? [])],
-        });
+        setQueuedMessages(normalizeQueuedMessages({
+          steering: event.steering as string[] | undefined,
+          followUp: event.followUp as string[] | undefined,
+        }));
         break;
       case "auto_retry_start":
         setRetryInfo({ attempt: event.attempt as number, maxAttempts: event.maxAttempts as number, errorMessage: event.errorMessage as string | undefined });
@@ -1687,10 +1693,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       return;
     }
     const piImages = images?.map((img) => ({ type: "image" as const, data: img.data, mimeType: img.mimeType }));
+    const queuedMessage = message.length === 0 && piImages?.length ? IMAGE_ONLY_QUEUE_SENTINEL : message;
     try {
       await sendAgentCommand(sid, {
         type: "prompt",
-        message,
+        message: queuedMessage,
         streamingBehavior: behavior,
         ...(piImages?.length ? { images: piImages } : {}),
       });
