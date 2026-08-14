@@ -14,9 +14,13 @@ import {
   type ChatDraftImage,
 } from "@/lib/draft-store";
 import {
-  MAX_ATTACHED_IMAGE_BYTES,
   MAX_ATTACHED_IMAGES,
+  MAX_IMAGE_DIMENSION,
+  classifyImageFile,
+  inferImageMimeType,
   isBase64ImageWithinLimits,
+  mergeClipboardImageFiles,
+  type ImageAttachmentIssue,
 } from "@/lib/image-attachments";
 import {
   buildEntriesFromFiles, buildAtInsertText, extractAtQuery, filterFileEntries,
@@ -405,6 +409,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const [attachedImages, setAttachedImages] = useState<AttachedImage[]>(() => (
     draftKey ? draftImagesToAttachedImages(getDraft(draftKey)?.images) : []
   ));
+  const [imageError, setImageError] = useState<ImageAttachmentIssue | null>(null);
   const trimmedValue = value.trimStart();
   const bashMode = attachedImages.length === 0 && trimmedValue.startsWith("!");
   const bashExcluded = bashMode && trimmedValue.startsWith("!!");
@@ -633,41 +638,75 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   }));
 
   const processImageFiles = useCallback(async (files: File[]) => {
-    const remaining = Math.max(
-      0,
-      MAX_ATTACHED_IMAGES - attachedImagesRef.current.length - pendingImageCountRef.current,
-    );
-    const imageFiles = files
-      .filter((f) => f.type.startsWith("image/") && f.size <= MAX_ATTACHED_IMAGE_BYTES)
-      .slice(0, remaining);
-    if (!imageFiles.length) return;
-    pendingImageCountRef.current += imageFiles.length;
+    const remaining = Math.max(0, MAX_ATTACHED_IMAGES - attachedImagesRef.current.length - pendingImageCountRef.current);
+    if (!files.length) { setImageError("no-images"); return; }
+    const candidates = files.map((file) => ({ file, issue: classifyImageFile(file) }));
+    const firstIssue = candidates.find((candidate) => candidate.issue)?.issue;
+    const valid = candidates.filter((candidate): candidate is { file: File; issue: null } => candidate.issue === null).slice(0, remaining);
+    if (!valid.length) { setImageError(firstIssue ?? (remaining === 0 ? "too-many" : "no-images")); return; }
+    if (valid.length < candidates.filter((candidate) => candidate.issue === null).length) setImageError("too-many");
+    else setImageError(firstIssue ?? null);
+    pendingImageCountRef.current += valid.length;
+    const loadOne = async (file: File): Promise<AttachedImage> => {
+      const mimeType = inferImageMimeType(file.type, file.name);
+      if (!mimeType) throw new Error("unsupported");
+      const objectUrl = URL.createObjectURL(file);
+      try {
+        const image = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const img = new Image();
+          img.onload = () => resolve(img);
+          img.onerror = () => reject(new Error("read-failed"));
+          img.src = objectUrl;
+        });
+        // Canvas would silently turn animated GIFs into a still image. Keep a
+        // GIF unchanged when it fits; reject oversized dimensions instead.
+        if (mimeType === "image/gif" && (image.naturalWidth > MAX_IMAGE_DIMENSION || image.naturalHeight > MAX_IMAGE_DIMENSION)) {
+          throw new Error("gif-too-large");
+        }
+        let blob: Blob = file;
+        if (mimeType !== "image/gif" && (image.naturalWidth > MAX_IMAGE_DIMENSION || image.naturalHeight > MAX_IMAGE_DIMENSION)) {
+          const scale = Math.min(1, MAX_IMAGE_DIMENSION / Math.max(image.naturalWidth, image.naturalHeight));
+          const canvas = document.createElement("canvas");
+          canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+          canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+          const context = canvas.getContext("2d");
+          if (!context) throw new Error("read-failed");
+          context.drawImage(image, 0, 0, canvas.width, canvas.height);
+          blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob((value) => value ? resolve(value) : reject(new Error("read-failed")), mimeType));
+        }
+        const outputMime = inferImageMimeType(blob.type, file.name);
+        if (!outputMime) throw new Error("read-failed");
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => typeof reader.result === "string" ? resolve(reader.result) : reject(new Error("read-failed"));
+          reader.onerror = () => reject(new Error("read-failed"));
+          reader.readAsDataURL(blob);
+        });
+        const data = dataUrl.slice(dataUrl.indexOf(",") + 1);
+        if (!isBase64ImageWithinLimits({ data, mimeType: outputMime })) throw new Error("too-large");
+        return { data, mimeType: outputMime, previewUrl: URL.createObjectURL(blob) };
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
     try {
-      const newImages = await Promise.all(
-        imageFiles.map(
-          (file) =>
-            new Promise<AttachedImage>((resolve, reject) => {
-              const reader = new FileReader();
-              reader.onload = () => {
-                const result = reader.result as string;
-                // result is "data:<mime>;base64,<data>"
-                const base64 = result.split(",")[1];
-                resolve({ data: base64, mimeType: file.type, previewUrl: URL.createObjectURL(file) });
-              };
-              reader.onerror = reject;
-              reader.readAsDataURL(file);
-            })
-        )
-      );
-      setAttachedImages((prev) => {
-        const accepted = newImages.slice(0, Math.max(0, MAX_ATTACHED_IMAGES - prev.length));
-        newImages.slice(accepted.length).forEach(revokeImagePreview);
-        const next = [...prev, ...accepted];
-        attachedImagesRef.current = next;
-        return next;
-      });
+      const settled = await Promise.allSettled(valid.map(({ file }) => loadOne(file)));
+      const newImages: AttachedImage[] = [];
+      for (const result of settled) {
+        if (result.status === "fulfilled") newImages.push(result.value);
+        else setImageError((result.reason instanceof Error ? result.reason.message : "read-failed") as ImageAttachmentIssue);
+      }
+      if (newImages.length) {
+        setAttachedImages((prev) => {
+          const accepted = newImages.slice(0, Math.max(0, MAX_ATTACHED_IMAGES - prev.length));
+          newImages.slice(accepted.length).forEach(revokeImagePreview);
+          const next = [...prev, ...accepted];
+          attachedImagesRef.current = next;
+          return next;
+        });
+      }
     } finally {
-      pendingImageCountRef.current -= imageFiles.length;
+      pendingImageCountRef.current -= valid.length;
     }
   }, []);
 
@@ -1173,11 +1212,11 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   }, []);
 
   const handlePaste = useCallback((e: React.ClipboardEvent) => {
-    const items = Array.from(e.clipboardData?.items ?? []);
-    const imageItems = items.filter((item) => item.type.startsWith("image/"));
-    if (!imageItems.length) return;
+    const clipboard = e.clipboardData;
+    const itemFiles = Array.from(clipboard?.items ?? []).map((item) => item.kind === "file" ? item.getAsFile() : null).filter((file): file is File => file !== null);
+    const files = mergeClipboardImageFiles(itemFiles, Array.from(clipboard?.files ?? []));
+    if (!files.length) return;
     e.preventDefault();
-    const files = imageItems.map((item) => item.getAsFile()).filter((f): f is File => f !== null);
     processImageFiles(files);
   }, [processImageFiles]);
 
@@ -1370,7 +1409,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/*"
+        accept="image/png,image/jpeg,image/webp,image/gif"
         multiple
         style={{ display: "none" }}
         onChange={(e) => {
@@ -1382,6 +1421,9 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       <div style={{ maxWidth: 820, margin: "0 auto" }}>
         <ModelErrorBanner error={modelError} />
         <ModelScopeWarningBanner warnings={modelScopeWarnings} />
+        {imageError && <div role="alert" style={{ marginBottom: 8, padding: "7px 10px", display: "flex", justifyContent: "space-between", gap: 8, border: "1px solid rgba(239,68,68,.3)", borderRadius: 6, background: "rgba(239,68,68,.07)", color: "#ef4444", fontSize: 12 }}>
+          <span>{t(`chat.imageError.${imageError}`)}</span><button type="button" onClick={() => setImageError(null)} aria-label={t("i18n.close")} style={{ border: 0, background: "none", color: "inherit", cursor: "pointer" }}>×</button>
+        </div>}
         {/* Queued steering / follow-up messages (delivered by pi on upcoming turns) */}
         {((queuedMessages?.steering.length ?? 0) + (queuedMessages?.followUp.length ?? 0)) > 0 && (
           <div style={{

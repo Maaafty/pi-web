@@ -5,6 +5,8 @@ import { randomUUID } from "crypto";
 import { existsSync, realpathSync, writeFileSync } from "fs";
 import { resolve } from "path";
 import { validateAgentImages } from "./image-attachments";
+import { validateSubagentControl } from "./subagent";
+import { readSubagentTranscript } from "./subagent-transcript";
 import { invalidateModelsCache } from "./models-cache";
 import { resolveVisibleModels, selectInitialModelScope } from "./model-scope";
 import { cacheSessionPath, invalidateSessionListCache } from "./session-reader";
@@ -360,6 +362,34 @@ export class AgentSessionWrapper {
     }, 10 * 60 * 1000);
   }
 
+  private async executeSubagentControl(command: Record<string, unknown>): Promise<unknown> {
+    const type = command.type === "subagent_get_result" ? "get_subagent_result" : "steer_subagent";
+    const checked = validateSubagentControl({ agentId: command.agentId, ...(type === "steer_subagent" ? { message: command.message } : {}) });
+    if ("error" in checked) throw new Error(checked.error);
+    const activeNames = new Set(this.inner.getActiveToolNames());
+    if (!activeNames.has(type)) throw new Error(`Subagent control is unavailable: ${type} is not active`);
+    const tools = this.inner.agent.state?.tools;
+    const candidates = tools instanceof Map
+      ? Array.from(tools.values())
+      : tools ? Array.from(tools).map((entry) => Array.isArray(entry) ? entry[1] : entry) : [];
+    const tool = candidates.find((entry) => entry && typeof entry === "object" && (entry as { name?: unknown }).name === type) as { execute?: unknown } | undefined;
+    if (!tool || typeof tool.execute !== "function") throw new Error(`Subagent control is unavailable: ${type} is not registered`);
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 30_000);
+    try {
+      // Do not route this through prompt()/the parent model. Wrapped tool
+      // execution supplies the extension context and only these two names can
+      // reach this branch.
+      return await (tool.execute as (id: string, params: Record<string, unknown>, signal: AbortSignal, update?: (value: unknown) => void) => Promise<unknown>)(
+        randomUUID(),
+        type === "get_subagent_result" ? { agent_id: checked.agentId, verbose: command.verbose === true } : { agent_id: checked.agentId, message: checked.message },
+        controller.signal,
+      );
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
   private persistBashOnlySession(): void {
     const manager = this.inner.sessionManager;
     const sessionFile = manager.getSessionFile();
@@ -649,6 +679,13 @@ export class AgentSessionWrapper {
         await this.inner.followUp(command.message as string, followImages?.length ? followImages : undefined);
         return null;
       }
+
+      case "subagent_get_result":
+      case "subagent_steer":
+        return this.executeSubagentControl(command);
+
+      case "subagent_get_transcript":
+        return { entries: await readSubagentTranscript(command.agentId, command.outputFile) };
 
       case "get_tools": {
         const all: ToolInfo[] = this.inner.getAllTools();

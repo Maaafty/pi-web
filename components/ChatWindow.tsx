@@ -2,6 +2,8 @@
 import { registerAbortHandler } from "@/hooks/useKeyboardShortcuts";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AgentMessage, AssistantContentBlock, AssistantMessage, BashExecutionMessage, BlockingExtensionUiRequest, CustomMessage, ExtensionUiRequest, SessionInfo, SessionTreeNode, ToolResultMessage, UserMessage } from "@/lib/types";
+import { aggregateSubagents, type SubagentItem } from "@/lib/subagent";
+import { filterNativeSubagentShelf, reconcileNativeSubagentActivity } from "@/lib/subagent-ui";
 import { normalizeCustomPanelLines, parseAnsiLine } from "@/lib/ansi";
 import { asBracketedPaste, toTerminalKeyData } from "@/lib/terminal-input";
 import { countToolCallBlocks, getAssistantErrorMessage, getDisplayableAssistantBlocks, splitFinalAssistantBlocks } from "@/lib/message-display";
@@ -43,6 +45,7 @@ interface Props {
   onSessionStatsPanelOpen?: () => void;
   onContextUsageChange?: (usage: { percent: number | null; contextWindow: number; tokens: number | null } | null) => void;
   onOpenFile?: (filePath: string) => void;
+  onSubagentsChange?: (items: SubagentItem[]) => void;
   /** Completion sound state + controls, owned by AppShell so tasks finishing in
    *  a non-active workspace can still ring. */
   soundEnabled?: boolean;
@@ -66,7 +69,6 @@ function phaseLabel(phase: AgentPhase, t: (key: string, params?: Record<string, 
 
 const CHAT_MINIMAP_WIDTH = 36;
 const CHAT_COLUMN_PADDING = 16;
-const CHAT_INPUT_RIGHT_PADDING = CHAT_COLUMN_PADDING + CHAT_MINIMAP_WIDTH;
 
 function NewSessionUpdateLink({
   label,
@@ -247,7 +249,7 @@ function ProcessDetailsGroup({ messageCount, toolCallCount, defaultExpanded = fa
   );
 }
 
-export function ChatWindow({ session, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionForked, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemPromptLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onContextUsageChange, onOpenFile, soundEnabled = true, onSoundToggle, playDoneSound = () => {}, unlockAudio }: Props) {
+export function ChatWindow({ session, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionForked, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemPromptLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onContextUsageChange, onOpenFile, onSubagentsChange, soundEnabled = true, onSoundToggle, playDoneSound = () => {}, unlockAudio }: Props) {
   const { t } = useI18n();
   const isMobile = useIsMobile();
 
@@ -273,7 +275,7 @@ export function ChatWindow({ session, sessionRunning, newSessionCwd, newSessionD
   }, [chatInputRef]);
 
   const {
-    loading, error, messages, entryIds, streamState,
+    loading, error, messages, entryIds, streamState, liveToolResults,
     agentRunning, bashRunning, pendingBash, modelNames, modelList, modelError, modelScopeWarnings, modelThinkingLevels, modelThinkingLevelMaps, toolPreset, thinkingLevel,
     retryInfo, contextUsage, forkingEntryId,
     isCompacting, compactError, compactResult, displayModel: displayModelValue, modelSwitching, sessionStats,
@@ -399,8 +401,20 @@ export function ChatWindow({ session, sessionRunning, newSessionCwd, newSessionD
         map.set((msg as ToolResultMessage).toolCallId, msg as ToolResultMessage);
       }
     }
+    for (const [toolCallId, result] of liveToolResults) {
+      map.set(toolCallId, result);
+    }
     return map;
-  }, [messages]);
+  }, [liveToolResults, messages]);
+  const subagents = useMemo(() => reconcileNativeSubagentActivity(
+    aggregateSubagents(messages, streamState.streamingMessage as AgentMessage | undefined, toolResultsMap),
+    extensionStatuses,
+    extensionWidgets,
+  ), [extensionStatuses, extensionWidgets, messages, streamState.streamingMessage, toolResultsMap]);
+  useEffect(() => { onSubagentsChange?.(subagents); }, [onSubagentsChange, subagents]);
+  useEffect(() => () => { onSubagentsChange?.([]); }, [onSubagentsChange]);
+  const nativeShelf = useMemo(() => filterNativeSubagentShelf(extensionStatuses, extensionWidgets), [extensionStatuses, extensionWidgets]);
+
   const inputHistory = useMemo(() => {
     const seen = new Set<string>();
     const history: string[] = [];
@@ -674,7 +688,7 @@ export function ChatWindow({ session, sessionRunning, newSessionCwd, newSessionD
             </div>
             <NoticeShelf notices={notices} align="right" />
             {chatInputElement}
-            <ExtensionStatusBar statuses={extensionStatuses} widgets={extensionWidgets} />
+            <ExtensionStatusBar statuses={nativeShelf.statuses} widgets={nativeShelf.widgets} />
           </div>
         </div>
       ) : (
@@ -885,7 +899,15 @@ export function ChatWindow({ session, sessionRunning, newSessionCwd, newSessionD
               );
             })()}
             {streamState.isStreaming && hasStreamingContent && streamState.streamingMessage && (
-              <MessageView message={streamState.streamingMessage as AgentMessage} isStreaming modelNames={modelNames} cwd={messageCwd} onOpenFile={onOpenFile} />
+              <MessageView
+                message={streamState.streamingMessage as AgentMessage}
+                isStreaming
+                toolResults={toolResultsMap}
+                modelNames={modelNames}
+                cwd={messageCwd}
+                onOpenFile={onOpenFile}
+                sessionId={session?.id ?? sessionIdRef.current ?? undefined}
+              />
             )}
 
             {agentRunning && !hasStreamingContent && agentPhase && (
@@ -931,7 +953,7 @@ export function ChatWindow({ session, sessionRunning, newSessionCwd, newSessionD
 
       <div className="relative">
         {chatInputElement}
-        <ExtensionStatusBar statuses={extensionStatuses} widgets={extensionWidgets} />
+        <ExtensionStatusBar statuses={nativeShelf.statuses} widgets={nativeShelf.widgets} />
       </div>
       </>
       )}

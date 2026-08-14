@@ -23,6 +23,11 @@ export interface ToolInfo {
   description: string;
 }
 
+export interface WrappedAgentToolLike {
+  name: string;
+  execute(toolCallId: string, params: Record<string, unknown>, signal: AbortSignal, onUpdate?: (update: unknown) => void): Promise<unknown>;
+}
+
 export interface NavigateTreeResult {
   editorText?: string;
   cancelled: boolean;
@@ -136,6 +141,8 @@ export interface AgentSessionLike {
       systemPrompt?: string;
       thinkingLevel?: string;
       streamingMessage?: PiAgentMessage;
+      /** Active wrapped tools; execute creates its own ExtensionContext. */
+      tools?: Iterable<WrappedAgentToolLike> | Map<string, WrappedAgentToolLike>;
     };
   };
   readonly extensionRunner: ExtensionRunnerLike;

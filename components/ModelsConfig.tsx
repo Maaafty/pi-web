@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useI18n } from "@/hooks/useI18n";
+import { OpenAICodexUsagePanel } from "./OpenAICodexUsage";
 import type { ModelCatalogPreset, ModelCatalogRecommendation } from "@/lib/model-catalog";
 import type { DiscoveredModel } from "@/lib/model-discovery";
 import {
@@ -1549,6 +1550,8 @@ function OAuthDetail({ provider, onRefresh }: { provider: OAuthProvider; onRefre
         )}
       </div>
 
+      {provider.id === "openai-codex" && provider.loggedIn && <OpenAICodexUsagePanel />}
+
       {/* Actions */}
       <div style={{ display: "flex", gap: 8 }}>
         {isWorking ? (
@@ -1657,6 +1660,8 @@ function ApiKeyDetail({ provider, onRefresh }: { provider: ApiKeyProvider; onRef
           ? `API key is stored. Enter a new key below to replace it, or disconnect to remove it.`
           : `Enter your ${provider.displayName} API key to enable ${provider.modelCount} model${provider.modelCount !== 1 ? "s" : ""}.`}
       </p>
+
+      {provider.id === "openai" && <p style={{ margin: 0, fontSize: 12, color: "var(--text-dim)" }}>{t("quota.apiKeyUnsupported")}</p>}
 
       <Field label="API Key">
         <div style={{ display: "flex", gap: 6 }}>

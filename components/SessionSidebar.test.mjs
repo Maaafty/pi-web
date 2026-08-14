@@ -5,6 +5,13 @@ import test from "node:test";
 const source = await readFile(new URL("./SessionSidebar.tsx", import.meta.url), "utf8");
 const sessionItemSource = source.slice(source.indexOf("function SessionItem("));
 
+test("keeps browser-only sidebar state deterministic during hydration", () => {
+  assert.match(source, /const \[unreadSessionIds, setUnreadSessionIds\] = useState<Set<string>>\(\(\) => new Set\(\)\)/);
+  assert.match(source, /setUnreadSessionIds\(loadUnreadSessionIds\(\)\)/);
+  assert.match(source, /const newSessionButtonCwd = hydrated \? selectedCwd : null/);
+  assert.match(source, /disabled=\{!newSessionButtonCwd\}/);
+});
+
 test("only Shift+click bypasses session deletion confirmation", () => {
   assert.match(
     sessionItemSource,

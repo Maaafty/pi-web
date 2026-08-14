@@ -13,6 +13,8 @@ import { SkillsConfig } from "./SkillsConfig";
 import { PluginsConfig } from "./PluginsConfig";
 import { ProjectTrustDialog } from "./ProjectTrustDialog";
 import { BranchNavigator } from "./BranchNavigator";
+import { OpenAICodexUsageBadge } from "./OpenAICodexUsage";
+import { SubagentPanel } from "./SubagentPanel";
 import { useTheme } from "@/hooks/useTheme";
 import { useI18n } from "@/hooks/useI18n";
 import { useIsMobile } from "@/hooks/useIsMobile";
@@ -45,6 +47,7 @@ import type { ProjectTrustStatus } from "@/lib/api-types";
 import type { ChatInputHandle } from "./ChatInput";
 import type { SessionStatsInfo } from "@/lib/pi-types";
 import type { FileViewerState } from "@/lib/file-viewer-state";
+import { isSubagentRunning, type SubagentItem } from "@/lib/subagent";
 
 type SessionCopyField = "file" | "id";
 type AutoNameStatus =
@@ -241,11 +244,14 @@ export function AppShell() {
   }, []);
 
   // Single active panel — only one dropdown open at a time
-  const [activeTopPanel, setActiveTopPanel] = useState<"branches" | "system" | "session" | "language" | null>(null);
+  const [activeTopPanel, setActiveTopPanel] = useState<"branches" | "system" | "session" | "language" | "agents" | null>(null);
+  const [subagents, setSubagents] = useState<SubagentItem[]>([]);
+  const runningSubagentCount = subagents.filter((item) => isSubagentRunning(item.status)).length;
+  const handleSubagentsChange = useCallback((items: SubagentItem[]) => setSubagents(items), []);
   const [topPanelPos, setTopPanelPos] = useState<{ top: number; left: number; width: number } | null>(null);
 
   const toggleTopPanel = useCallback((
-    panel: "branches" | "system" | "session" | "language",
+    panel: "branches" | "system" | "session" | "language" | "agents",
     keepMobileToolbarOpen = false,
   ) => {
     if (isMobile) setSidebarOpen(false);
@@ -1340,6 +1346,23 @@ export function AppShell() {
           </svg>
           {!mobile && <span>{translate("system.label")}</span>}
         </button>
+        <button
+          type="button"
+          onClick={() => toggleTopPanel("agents", mobile)}
+          disabled={mobile && !showChat}
+          title={`${translate("subagent.agents")} · ${translate("subagent.agentCount", { count: subagents.length })}${runningSubagentCount > 0 ? ` · ${translate("subagent.runningCount", { count: runningSubagentCount })}` : ""}`}
+          aria-label={translate("subagent.agents")}
+          aria-expanded={activeTopPanel === "agents"}
+          aria-pressed={activeTopPanel === "agents"}
+          style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 5, width: mobile ? TOP_BAR_ICON_BUTTON_SIZE : undefined, height: "100%", padding: mobile ? 0 : "0 12px", background: activeTopPanel === "agents" ? "var(--bg-selected)" : "none", border: "none", borderTop: activeTopPanel === "agents" ? "2px solid var(--accent)" : "2px solid transparent", borderRight: "1px solid var(--border)", color: activeTopPanel === "agents" ? "var(--text)" : "var(--text-muted)", cursor: mobile && !showChat ? "not-allowed" : "pointer", opacity: mobile && !showChat ? 0.45 : 1, fontSize: 11, whiteSpace: "nowrap" }}
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="9" cy="7" r="4" /><path d="M2 21v-2a6 6 0 0 1 6-6h2a6 6 0 0 1 6 6v2" /><path d="M17 4a4 4 0 0 1 0 7.8M18 14a6 6 0 0 1 4 5.7V21" />
+          </svg>
+          {!mobile && <span>{translate("subagent.agents")}</span>}
+          <span style={{ minWidth: 12, color: "var(--text-dim)" }}>{subagents.length}</span>
+          {runningSubagentCount > 0 && <span aria-label={translate("subagent.runningCount", { count: runningSubagentCount })} style={{ color: "#eab308", fontWeight: 600 }}>●{mobile ? "" : runningSubagentCount}</span>}
+        </button>
         {mobile && renderThemeButton(true)}
         {mobile && renderLanguageButton(true)}
       </div>
@@ -1754,6 +1777,7 @@ export function AppShell() {
                 )}
               </button>
               {renderSessionStatsButton(true)}
+              <OpenAICodexUsageBadge />
               {renderMainFileToggle(true)}
               {mobileToolbarMoreOpen && (
                 <div
@@ -1787,6 +1811,7 @@ export function AppShell() {
               {renderProjectTrustWarning(false)}
               {renderChatToolbarActions(false)}
               {renderSessionStatsButton(false)}
+              <OpenAICodexUsageBadge />
             </>
           )}
           {!isMobile && renderMainFileToggle(false)}
@@ -1886,6 +1911,9 @@ export function AppShell() {
                     </div>
                   )}
                 </div>
+              )}
+              {activeTopPanel === "agents" && (
+                <SubagentPanel items={subagents} sessionId={selectedSession?.id ?? sessionStats?.sessionId} mobile={isMobile} />
               )}
               {activeTopPanel === "session" && (
                 <div className="session-info-popover" style={{
@@ -2086,6 +2114,7 @@ export function AppShell() {
               onSessionStatsPanelOpen={openSessionStatsPanel}
               onContextUsageChange={handleContextUsageChange}
               onOpenFile={handleOpenLinkedFile}
+              onSubagentsChange={handleSubagentsChange}
               soundEnabled={soundEnabled}
               onSoundToggle={onSoundToggle}
               playDoneSound={playDoneSound}

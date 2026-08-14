@@ -13,7 +13,6 @@ export type ClientMessageUpdateEvent = Extract<
 const OMITTED_EVENT_TYPES = new Set([
   "turn_start",
   "turn_end",
-  "tool_execution_update",
 ]);
 
 /** Apply pi-web's event filters plus Pi 0.84's message_update projection. */
@@ -21,6 +20,20 @@ export function toClientAgentEvent(
   event: AgentEventLike,
 ): AgentEventLike | ClientMessageUpdateEvent | null {
   if (OMITTED_EVENT_TYPES.has(event.type)) return null;
+
+  if (event.type === "tool_execution_update") {
+    // Generic tools can stream large outputs that the chat does not render.
+    // Agent updates are the exception: their details carry the live child ID,
+    // status, usage, and activity required by the subagent controls.
+    if (event.toolName !== "Agent") return null;
+    if (typeof event.toolCallId !== "string") return null;
+    return {
+      type: "tool_execution_update",
+      toolCallId: event.toolCallId,
+      toolName: "Agent",
+      partialResult: event.partialResult,
+    };
+  }
 
   if (event.type === "message_update") {
     const assistantMessageEvent = event.assistantMessageEvent;

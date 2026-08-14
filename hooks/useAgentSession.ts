@@ -9,6 +9,7 @@ import type {
   ExtensionWidgetItem,
   SessionInfo,
   SessionTreeNode,
+  ToolResultMessage,
   UserMessage,
 } from "@/lib/types";
 import { isBlockingExtensionUiRequest } from "@/lib/browser-notifications";
@@ -79,6 +80,32 @@ export interface QueuedMessages {
 
 function normalizeQueuedMessages(q?: { steering?: string[]; followUp?: string[] } | null): QueuedMessages {
   return { steering: q?.steering ?? [], followUp: q?.followUp ?? [] };
+}
+
+function liveToolResult(
+  value: unknown,
+  toolCallId: string,
+  toolName: string,
+  isError = false,
+): ToolResultMessage | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const result = value as { content?: unknown; details?: unknown };
+  const content = Array.isArray(result.content)
+    ? result.content.filter((block): block is ToolResultMessage["content"][number] => (
+      !!block
+      && typeof block === "object"
+      && ((block as { type?: unknown }).type === "text" || (block as { type?: unknown }).type === "image")
+    ))
+    : [];
+  if (content.length === 0 && result.details === undefined) return null;
+  return {
+    role: "toolResult",
+    toolCallId,
+    toolName,
+    content,
+    details: result.details,
+    isError,
+  };
 }
 
 type ExtensionUiDialogRequest = Extract<ExtensionUiRequest, { method: "select" | "confirm" | "input" | "editor" }>;
@@ -275,6 +302,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const [messages, setMessages] = useState<AgentMessage[]>([]);
   const [entryIds, setEntryIds] = useState<string[]>([]);
   const [streamState, dispatch] = useReducer(streamReducer, INITIAL_STREAMING_STATE);
+  const [liveToolResults, setLiveToolResults] = useState<Map<string, ToolResultMessage>>(() => new Map());
   const [agentRunning, setAgentRunning] = useState(false);
   const [bashRunning, setBashRunning] = useState(false);
   const [pendingBash, setPendingBash] = useState<{ command: string; excludeFromContext: boolean } | null>(null);
@@ -1018,6 +1046,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     agentRunningRef.current = agentRunning;
   }, [agentRunning]);
 
+  useEffect(() => {
+    setLiveToolResults(new Map());
+  }, [session?.id, newSessionCwd]);
+
   const handleAgentEvent = useCallback((event: AgentEvent) => {
     switch (event.type) {
       case "connected": {
@@ -1032,6 +1064,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         break;
       }
       case "agent_start":
+        setLiveToolResults(new Map());
         cancelEventStreamGrace();
         sdkAgentActiveRef.current = true;
         agentRunningRef.current = true;
@@ -1169,6 +1202,14 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           });
         } else if (completed) {
           setMessages((prev) => [...prev, normalizeToolCalls(completed)]);
+          if (completed.role === "toolResult") {
+            setLiveToolResults((previous) => {
+              if (!previous.has(completed.toolCallId)) return previous;
+              const next = new Map(previous);
+              next.delete(completed.toolCallId);
+              return next;
+            });
+          }
         }
         dispatch({ type: "end" });
         setAgentPhase({ kind: "waiting_model" });
@@ -1177,6 +1218,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       case "tool_execution_start": {
         const id = event.toolCallId as string;
         const name = event.toolName as string;
+        setLiveToolResults((previous) => {
+          if (!previous.has(id)) return previous;
+          const next = new Map(previous);
+          next.delete(id);
+          return next;
+        });
         setAgentPhase((prev) => {
           const tools = prev?.kind === "running_tools" ? [...prev.tools] : [];
           if (!tools.some((t) => t.id === id)) tools.push({ id, name });
@@ -1184,8 +1231,22 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         });
         break;
       }
+      case "tool_execution_update": {
+        const id = event.toolCallId as string;
+        const name = event.toolName as string;
+        const result = liveToolResult(event.partialResult, id, name);
+        if (result) {
+          setLiveToolResults((previous) => new Map(previous).set(id, result));
+        }
+        break;
+      }
       case "tool_execution_end": {
         const id = event.toolCallId as string;
+        const name = event.toolName as string;
+        const result = liveToolResult(event.result, id, name, event.isError === true);
+        if (result) {
+          setLiveToolResults((previous) => new Map(previous).set(id, result));
+        }
         setAgentPhase((prev) => {
           if (prev?.kind !== "running_tools") return prev;
           const tools = prev.tools.filter((t) => t.id !== id);
@@ -1901,7 +1962,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   return {
     // State
-    data, loading, error, activeLeafId, messages, entryIds, streamState,
+    data, loading, error, activeLeafId, messages, entryIds, streamState, liveToolResults,
     agentRunning, modelNames, modelList, modelError, modelScopeWarnings, modelThinkingLevels, modelThinkingLevelMaps, newSessionModel, toolPreset, thinkingLevel,
     retryInfo, contextUsage, systemPrompt, forkingEntryId,
     isCompacting, compactError, compactResult, currentModel, displayModel, modelSwitching, sessionStats,

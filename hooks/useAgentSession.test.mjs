@@ -7,6 +7,20 @@ const chatWindowSource = await readFile(new URL("../components/ChatWindow.tsx", 
 const chatInputSource = await readFile(new URL("../components/ChatInput.tsx", import.meta.url), "utf8");
 const appShellSource = await readFile(new URL("../components/AppShell.tsx", import.meta.url), "utf8");
 
+test("forwards live subagent tool details into the streaming message view", () => {
+  const updateSource = source.slice(
+    source.indexOf('case "tool_execution_update"'),
+    source.indexOf('case "tool_execution_end"'),
+  );
+
+  assert.match(source, /const \[liveToolResults, setLiveToolResults\]/);
+  assert.match(updateSource, /liveToolResult\(event\.partialResult, id, name\)/);
+  assert.match(updateSource, /setLiveToolResults/);
+  assert.match(chatWindowSource, /for \(const \[toolCallId, result\] of liveToolResults\)/);
+  assert.match(chatWindowSource, /toolResults=\{toolResultsMap\}/);
+  assert.match(chatWindowSource, /sessionId=\{session\?\.id \?\? sessionIdRef\.current \?\? undefined\}/);
+});
+
 test("keeps the session event stream open through the idle grace window", () => {
   const finishSource = source.slice(
     source.indexOf("const finishPromptWithoutStream"),
