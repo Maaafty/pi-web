@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import type { SessionInfo } from "@/lib/types";
 import { loadExplorerOpen, saveExplorerOpen } from "@/lib/file-explorer-state";
 import { dispatchSessionRowContextMenu } from "@/lib/session-row-context-menu";
@@ -119,6 +119,9 @@ interface WorktreeState {
 
 const UNREAD_SESSIONS_STORAGE_KEY = "pi-web:unread-session-ids";
 const RUNNING_SESSIONS_POLL_MS = 2500;
+const subscribeHydration = () => () => {};
+const getHydratedSnapshot = () => true;
+const getServerHydratedSnapshot = () => false;
 
 function loadUnreadSessionIds(): Set<string> {
   if (typeof window === "undefined") return new Set();
@@ -429,7 +432,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   // Browser storage must not participate in the first client render: the
   // server snapshot has no localStorage and would hydrate different markup.
   const [unreadSessionIds, setUnreadSessionIds] = useState<Set<string>>(() => new Set());
-  const [hydrated, setHydrated] = useState(false);
+  const hydrated = useSyncExternalStore(subscribeHydration, getHydratedSnapshot, getServerHydratedSnapshot);
   const unreadStorageRestoredRef = useRef(false);
   const previousRunningSessionIdsRef = useRef<Set<string>>(new Set());
   // Once polling has delivered a snapshot it is the source of truth for
@@ -495,7 +498,6 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   }, [unreadSessionIds]);
 
   useEffect(() => {
-    setHydrated(true);
     setUnreadSessionIds(loadUnreadSessionIds());
     unreadStorageRestoredRef.current = true;
   }, []);
@@ -1129,7 +1131,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                     name="pi-project-filter"
                     role="searchbox"
                     aria-label={t("sidebar.filterProjects")}
-                    autoComplete="off"
+                    autoComplete="one-time-code"
                     autoCapitalize="none"
                     autoCorrect="off"
                     spellCheck={false}
@@ -1148,7 +1150,6 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                       }
                     }}
                      placeholder={t("sidebar.filterProjects")}
-                    autoFocus
                     style={{
                       width: "100%",
                       fontSize: 11,

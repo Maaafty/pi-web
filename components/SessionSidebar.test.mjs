@@ -5,15 +5,18 @@ import test from "node:test";
 const source = await readFile(new URL("./SessionSidebar.tsx", import.meta.url), "utf8");
 const sessionItemSource = source.slice(source.indexOf("function SessionItem("));
 
-test("marks the project filter as non-credential search input", () => {
-  assert.match(source, /type="search"[\s\S]*?name="pi-project-filter"[\s\S]*?autoComplete="off"/);
-  assert.match(source, /data-1p-ignore="true"/);
-  assert.match(source, /data-form-type="other"/);
+test("marks the project filter as non-credential search input without auto-focusing it", () => {
+  const filterSource = source.slice(source.indexOf('name="pi-project-filter"'), source.indexOf("{visibleProjects.map"));
+  assert.match(filterSource, /autoComplete="one-time-code"/);
+  assert.match(filterSource, /data-1p-ignore="true"/);
+  assert.match(filterSource, /data-form-type="other"/);
+  assert.doesNotMatch(filterSource, /autoFocus/);
 });
 
 test("keeps browser-only sidebar state deterministic during hydration", () => {
   assert.match(source, /const \[unreadSessionIds, setUnreadSessionIds\] = useState<Set<string>>\(\(\) => new Set\(\)\)/);
   assert.match(source, /setUnreadSessionIds\(loadUnreadSessionIds\(\)\)/);
+  assert.match(source, /const hydrated = useSyncExternalStore\(subscribeHydration, getHydratedSnapshot, getServerHydratedSnapshot\)/);
   assert.match(source, /const newSessionButtonCwd = hydrated \? selectedCwd : null/);
   assert.match(source, /disabled=\{!newSessionButtonCwd\}/);
 });
